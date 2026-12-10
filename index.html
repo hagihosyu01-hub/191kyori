@@ -1222,6 +1222,8 @@
       /* 路線が1つだけのときは出さない */
       #pt-man-route-row { display: none; margin-bottom: 1.5vw; }
       #pt-man-route { width: 62vw; font-size: 4.4vw; }
+      #pt-man-place-row { margin-bottom: 1.5vw; }
+      #pt-man-place { width: 62vw; font-size: 4.4vw; }
       #pt-man-km { width: 32vw; }
       #pt-man-m  { width: 24vw; }
       #pt-manual-msg {
@@ -1360,12 +1362,21 @@
       <!-- きっかけ選択後：手入力・車線・異常項目を選ぶ画面 -->
       <div id="patrol-event-layer">
         <div id="pt-scroll">
-          <button id="pt-manual-toggle" onclick="patrolManualToggle()">🚇 トンネル内など：距離標を手入力</button>
+          <button id="pt-manual-toggle" onclick="patrolManualToggle()">🚇 トンネル内など：距離標・登録場所</button>
           <div id="pt-manual">
             <div class="fs-manual-row" id="pt-man-route-row">
               <select id="pt-man-route" onchange="_patrolManualRouteChange()"></select>
             </div>
-            <div class="fs-manual-row">
+            <div class="fs-manual-row" id="pt-man-place-row">
+              <select id="pt-man-place" aria-label="登録場所または距離標の手入力" onchange="_patrolManualUpdate()">
+                <option value="">距離標を手入力</option>
+                <option>土原第1地下道</option>
+                <option>土原第2地下道</option>
+                <option>土原第3地下道</option>
+                <option>土原第4地下道</option>
+              </select>
+            </div>
+            <div class="fs-manual-row" id="pt-man-kp-row">
               <select id="pt-man-km" onchange="_patrolManualUpdate()"></select>
               <span class="kp-unit">k</span>
               <input id="pt-man-m" type="number" inputmode="numeric" min="0" max="999" placeholder="000" oninput="_patrolManualUpdate()">
@@ -1951,8 +1962,9 @@
           shareButtonHtml +
           (siteUrl ? '<a href="' + siteUrl + '" target="_top" class="btn-back">🔗 ' + (SETTINGS.siteLabel || siteUrl) + ' 🔗</a>' : '') +
           '<div class="info-box">' +
-          '<span class="info-title">【いろいろ説明 v4.32-E4】</span>' +
+          '<span class="info-title">【いろいろ説明 v4.33-E4】</span>' +
           '・周囲の環境により5～10m以上の誤差が生じる場合があります。<br>' +
+          '・v4.33-E4：道路点検で土原第1〜第4地下道を登録場所から選べるようにしました。<br>' +
           '・v4.32-E4：道路点検の異常項目を「路面損傷・瘤」「倒木・枯れ松」「路肩異常」に変更し、「堆積物」「水たまり」を追加。「点検記録」では対応時期の選択を省略しました。<br>' +
           '・v4.31-E4：道路点検の異常項目に「トラフ異常」「点検記録」を追加しました。<br>' +
           '・v4.30-E4：撮影開始前に、同一路線・同じ上下線・同じ異常項目・距離標前後50mの未完了案件を確認し、重複の可能性を警告するようにしました。<br>' +
@@ -2683,6 +2695,9 @@
           const fc = _fallCoords();
           capturedLat = fc ? fc.lat : null;
           capturedLng = fc ? fc.lng : null;
+        } else if (cameraMode === 'patrol' && _patrolPresetPlace()) {
+          capturedLat = null;
+          capturedLng = null;
         } else {
           capturedLat = currentGpsLat;
           capturedLng = currentGpsLng;
@@ -3442,7 +3457,7 @@
         patrolTiming = '';
         document.getElementById('pt-manual').style.display = 'none';
         const mt = document.getElementById('pt-manual-toggle');
-        mt.textContent = '🚇 トンネル内など：距離標を手入力';
+        mt.textContent = '🚇 トンネル内など：距離標・登録場所';
         mt.classList.remove('open');
         document.querySelectorAll('#pt-dir .fs-btn, #pt-kind .fs-btn').forEach(function(b) { b.classList.remove('sel'); });
 
@@ -3476,10 +3491,11 @@
       function patrolManualToggle() {
         patrolManualOpen = !patrolManualOpen;
         const btn = document.getElementById('pt-manual-toggle');
-        btn.textContent = patrolManualOpen ? '↩ GPSの距離標に戻す' : '🚇 トンネル内など：距離標を手入力';
+        btn.textContent = patrolManualOpen ? '↩ GPSの距離標に戻す' : '🚇 トンネル内など：距離標・登録場所';
         btn.classList.toggle('open', patrolManualOpen);
         document.getElementById('pt-manual').style.display = patrolManualOpen ? 'block' : 'none';
         if (patrolManualOpen) {
+          document.getElementById('pt-man-place').value = '';
           const routes = _routeList();
           const rSel = document.getElementById('pt-man-route');
           document.getElementById('pt-man-route-row').style.display = (routes.length > 1) ? 'flex' : 'none';
@@ -3500,9 +3516,7 @@
               if (sel.options[i].value === cur.prefix) { sel.value = cur.prefix; break; }
             }
           }
-          const m = document.getElementById('pt-man-m');
-          m.value = '';
-          setTimeout(function() { m.focus(); }, 50);
+          document.getElementById('pt-man-m').value = '';
         } else {
           patrolManualRoute = '';
         }
@@ -3527,22 +3541,29 @@
         _patrolManualUpdate();
       }
 
+      function _patrolPresetPlace() {
+        return patrolManualOpen ? document.getElementById('pt-man-place').value : '';
+      }
+
       function _patrolManualUpdate() {
         const msg = document.getElementById('pt-manual-msg');
+        const place = _patrolPresetPlace();
+        document.getElementById('pt-man-kp-row').style.display = place ? 'none' : '';
         if (!patrolManualOpen) {
           patrolManualKP = '';
         } else {
           const km  = document.getElementById('pt-man-km').value;
           const raw = document.getElementById('pt-man-m').value.trim();
-          patrolManualKP = (km && /^[0-9]{1,3}$/.test(raw)) ? (km + 'k' + raw.padStart(3, '0')) : '';
+          patrolManualKP = place || ((km && /^[0-9]{1,3}$/.test(raw)) ? (km + 'k' + raw.padStart(3, '0')) : '');
           msg.textContent = patrolManualKP
             ? ('写真と記録には「' + (patrolManualRoute ? patrolManualRoute + ' ' : '') + patrolManualKP + '」が入ります')
             : 'メートル（0〜999）を入力してください';
         }
         const cBox = document.getElementById('pt-manual-coord');
-        const cc = (patrolManualOpen && patrolManualKP) ? _kpToLatLng(patrolManualKP) : null;
+        const numericKP = !place && patrolManualKP;
+        const cc = numericKP ? _kpToLatLng(numericKP) : null;
         cBox.textContent = cc ? _coordText(cc)
-                              : ((patrolManualOpen && patrolManualKP) ? 'この距離標の位置データはありません' : '');
+                              : (numericKP ? 'この距離標の位置データはありません' : '');
         document.getElementById('patrol-kp').textContent =
           patrolManualKP ? (patrolManualKP + '（手入力）') : (latestKiloPost || '---');
         _patrolSelectRefresh();
@@ -3603,6 +3624,11 @@
         if (!patrolDirection || !patrolKind) return;
         if (patrolManualOpen && !patrolManualKP) return;
         if (patrolDuplicateChecking) return;
+        if (_patrolPresetPlace()) {
+          closePatrol();
+          openCamera('patrol');
+          return;
+        }
 
         const start = document.getElementById('patrol-start');
         const route = patrolManualRoute || _routeName();
@@ -3936,10 +3962,11 @@
         const event = patrolKind || 'その他異常';
         const comment = patrolComment;
         const trigger = patrolTrigger;
-        const c = patrolManualKP ? _kpToLatLng(patrolManualKP) : null;
-        const saveLat = c ? c.lat : shotLat;
-        const saveLng = c ? c.lng : shotLng;
-        const locLines = c ? _locLinesFrom(c.lat, c.lng) : _locLinesFrom(shotLat, shotLng);
+        const place = _patrolPresetPlace();
+        const c = !place && patrolManualKP ? _kpToLatLng(patrolManualKP) : null;
+        const saveLat = place ? null : (c ? c.lat : shotLat);
+        const saveLng = place ? null : (c ? c.lng : shotLng);
+        const locLines = _locLinesFrom(saveLat, saveLng);
         const lane = direction ? '（' + direction + '）' : '';
         const msg = `📍 ${kp}\n⚠️ ${event}${lane}` +
           (trigger ? `\n🔎 ${trigger}` : '') +
@@ -3947,7 +3974,7 @@
           (comment ? `\n💬 ${comment}` : '') +
           `\n📷 ${shots.length}枚\n🕐 ${date} ${time}\n👤 ${user}` + locLines;
         const stamp = date.replace(/\//g, '') + '_' + time.replace(':', '');
-        const fileBase = _fileRoute() + '_' + _kpFileName(kp) + '_' + stamp + '_' +
+        const fileBase = _fileRoute() + '_' + (place || _kpFileName(kp)) + '_' + stamp + '_' +
           (direction || '車線不明') + '_' + event;
 
         let images;
