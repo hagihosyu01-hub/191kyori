@@ -1835,7 +1835,46 @@
         };
       }
 
+      const KP_BREAK_SECTIONS = [
+        { route: 'R9', base: '584k400', end: '584k500', length: 231.17 },
+        // 図面829。+160から接合点までの座標間距離は約14.6m。
+        { route: 'R2', base: '471k300', end: '471k400', length: 175 }
+      ];
+
+      function _breakSectionForLabel(label, route) {
+        const prefix = String(label).split('+')[0];
+        return KP_BREAK_SECTIONS.find(section => section.base === prefix && (!route || section.route === route));
+      }
+
+      function _breakOffset(section, label) {
+        if (label === section.base) return 0;
+        if (label === section.end) return section.length;
+        const prefix = section.base + '+';
+        if (!label.startsWith(prefix)) return null;
+        const suffix = label.slice(prefix.length);
+        return /^\d+(?:\.\d+)?$/.test(suffix) && Number(suffix) <= section.length ? Number(suffix) : null;
+      }
+
       function getInterpolatedKP(p1, p2, curLat, curLng) {
+        if (p1.label.includes('+') || p2.label.includes('+')) {
+          const section = p1.route && p1.route === p2.route &&
+            _breakSectionForLabel(p1.label.includes('+') ? p1.label : p2.label, p1.route);
+          if (!section) return p1.label;
+          const from = _breakOffset(section, p1.label);
+          const to = _breakOffset(section, p2.label);
+          if (from === null || to === null) return p1.label;
+          const dx = p2.lng - p1.lng;
+          const dy = p2.lat - p1.lat;
+          const lengthSquared = dx * dx + dy * dy;
+          if (!lengthSquared) return p1.label;
+          const t = Math.max(0, Math.min(1, ((curLng - p1.lng) * dx + (curLat - p1.lat) * dy) / lengthSquared));
+          const offset = from + (to - from) * t;
+          if (t === 0) return p1.label;
+          if (t === 1) return p2.label;
+          const meters = Math.round(offset);
+          if (meters >= section.length) return section.end;
+          return meters > 0 ? section.base + '+' + meters : section.base;
+        }
         const parseKP = (label) => {
           const match = label.match(/(\d+)(?:-(\d+))?k(\d+)/);
           if (!match) return null;
@@ -3118,14 +3157,37 @@
       // 距離標（例 120k045）から緯度経度を求める。
       // マスタは約20mおきなので、前後2点の間をメートルで按分する（道路上の位置）
       function _kpToLatLng(label) {
-        const t = _parseLabel(label);
-        if (!t) return null;
         const pts = [];
         // 同じ路線の点があればそれだけを使う（別路線に同じ番号があっても混ざらない）
         const rt = _activeRoute();
         const sameRoute = rt
           ? MASTER_DATA.filter(function(p) { return p.route === rt; }) : [];
         const src = sameRoute.length ? sameRoute : MASTER_DATA;
+        if (String(label).includes('+')) {
+          const section = _breakSectionForLabel(label, rt);
+          if (!section) return null;
+          const offset = _breakOffset(section, label);
+          if (offset === null) return null;
+          const points = src.filter(function(p) { return p.route === section.route; })
+            .map(function(p) { return { point: p, offset: _breakOffset(section, p.label) }; })
+            .filter(function(p) { return p.offset !== null; })
+            .sort(function(a, b) { return a.offset - b.offset; });
+          for (let i = 0; i < points.length; i++) {
+            const a = points[i];
+            if (offset === a.offset) return { lat: a.point.lat, lng: a.point.lng };
+            const b = points[i + 1];
+            if (b && a.offset < offset && offset < b.offset) {
+              const ratio = (offset - a.offset) / (b.offset - a.offset);
+              return {
+                lat: a.point.lat + (b.point.lat - a.point.lat) * ratio,
+                lng: a.point.lng + (b.point.lng - a.point.lng) * ratio
+              };
+            }
+          }
+          return null;
+        }
+        const t = _parseLabel(label);
+        if (!t) return null;
         src.forEach(function(p) {
           const d = _parseLabel(p.label);
           if (d && d.prefix === t.prefix) pts.push({ m: d.m, lat: p.lat, lng: p.lng });
