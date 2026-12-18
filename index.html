@@ -1769,19 +1769,28 @@
       let currentRoute = "";     // いまいる場所の路線名（kp.csv の route 列）
 
       const ROUTE_SWITCH_FIXES = 3;
+      const ROUTE_CONTROLS_RADIUS_M = 50;
       let pendingRoute = '';
       let pendingRouteFixes = 0;
       let lockedRoute = '';
       let hasDisplayedRoute = false;
-      let routeChoiceEdited = false;
+      let routeControlChoices = '';
 
-      function setupRouteControls() {
+      function updateRouteControls(routes) {
+        const controls = document.getElementById('route-controls');
+        controls.hidden = !lockedRoute && routes.length < 2;
+        if (lockedRoute || controls.hidden) return;
+
         const select = document.getElementById('route-lock-select');
-        const routes = [...new Set(MASTER_DATA.map(point => point.route).filter(Boolean))];
         routes.sort((a, b) => a.localeCompare(b, 'ja', { numeric: true }));
-        for (const route of routes) select.add(new Option(route, route));
-        select.addEventListener('change', () => { routeChoiceEdited = true; });
-        document.getElementById('route-controls').hidden = routes.length === 0;
+        const choices = JSON.stringify(routes);
+        if (choices === routeControlChoices) return;
+
+        const previous = select.value;
+        select.replaceChildren(...routes.map(route => new Option(route, route)));
+        if (routes.includes(previous)) select.value = previous;
+        else if (routes.includes(currentRoute)) select.value = currentRoute;
+        routeControlChoices = choices;
       }
 
       function toggleRouteLock() {
@@ -1790,7 +1799,7 @@
         select.disabled = Boolean(lockedRoute);
         document.getElementById('route-lock-button').textContent =
           lockedRoute ? '路線固定を解除' : '路線を固定';
-        routeChoiceEdited = false;
+        routeControlChoices = '';
         resetPendingRoute();
         lastDisplayedKP = null;
         if (currentGpsLat !== null && currentGpsLng !== null) {
@@ -1812,7 +1821,6 @@
           if (_isMovedAway()) {
             _showMovedPage();
           } else {
-            setupRouteControls();
             getLocation();      // 名前を選んでいる間に位置情報の取得を始める
             _showUserGate();    // トップページに入る前に名前を選んでもらう
           }
@@ -1851,12 +1859,12 @@
           hasDisplayedRoute = true;
           lastDisplayedKP = null;
         }
-        const select = document.getElementById('route-lock-select');
-        if (!lockedRoute && !routeChoiceEdited && currentRoute) select.value = currentRoute;
+        updateRouteControls(res.nearbyRoutes || []);
         showResult(res);
       }
 
       function error() {
+        updateRouteControls([]);
         resetPendingRoute();
         lastDisplayedKP = null;
         document.getElementById("status").innerHTML =
@@ -1919,7 +1927,9 @@
           distance: nearest.dist.toFixed(1) + "m",
           drawing: nearest.url,
           baseMaster: nearest.label,
-          route: nearest.route || ''
+          route: nearest.route || '',
+          nearbyRoutes: [...byRoute].filter(([name, points]) =>
+            name && points[0].dist <= ROUTE_CONTROLS_RADIUS_M).map(([name]) => name)
         };
       }
 
@@ -2082,10 +2092,13 @@
 
         // 路線名はすぐ下に出るので、見出しは管内名だけ（管内名は data/settings.json の areaName）
         document.getElementById("status").textContent = SETTINGS.areaName + "管内距離標";
-        document.getElementById("output").innerHTML =
+        const routeControls = document.getElementById("route-controls");
+        const output = document.getElementById("output");
+        output.innerHTML =
           // 圏外のときは近くに路線が無いので、路線名の代わりに「ーー」を出す
           '<div class="route-name-wrap"><span class="route-name">' + (res.status === "圏外です" && !lockedRoute ? 'ーー' : escapeRouteName(_routeName())) + '</span></div>' +
           '<span class="kilo-post">' + displayStatus + '</span>' +
+          '<div id="route-controls-slot"></div>' +
           drawingHtml +
           patrolButtonHtml +
           mapButtonHtml +
@@ -2095,8 +2108,9 @@
           shareButtonHtml +
           (siteUrl ? '<a href="' + siteUrl + '" target="_top" class="btn-back">🔗 ' + (SETTINGS.siteLabel || siteUrl) + ' 🔗</a>' : '') +
           '<div class="info-box">' +
-          '<span class="info-title">【いろいろ説明 v4.34-E4】</span>' +
+          '<span class="info-title">【いろいろ説明 v4.35-E4】</span>' +
           '・周囲の環境により5～10m以上の誤差が生じる場合があります。<br>' +
+          '・v4.35-E4：複数の路線が近いときに、距離標の下に路線固定ボタンを表示します。<br>' +
           '・v4.34-E4：路線の自動切り替えと手動固定を追加しました。<br>' +
           '・v4.33-E4：道路点検で土原第1〜第4地下道を登録場所から選べるようにしました。<br>' +
           '・v4.32-E4：道路点検の異常項目を「路面損傷・瘤」「倒木・枯れ松」「路肩異常」に変更し、「堆積物」「水たまり」を追加。「点検記録」では対応時期の選択を省略しました。<br>' +
@@ -2171,6 +2185,7 @@
           '・ver2.0：附図が表示できるようになりました。<br>' +
           '</div>' +
           dashboardButtonHtml;
+        output.querySelector("#route-controls-slot").replaceWith(routeControls);
         setTimeout(function() {
   const kpEl = document.querySelector('.kilo-post');
   const container = document.getElementById('result');
