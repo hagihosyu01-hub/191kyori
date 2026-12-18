@@ -169,6 +169,20 @@
       }
 
       /* 路線名（いまいる場所の路線。kp.csv の route 列から） */
+      #route-controls {
+        display: flex;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 8px 0;
+      }
+      #route-controls[hidden] { display: none; }
+      #route-controls select, #route-controls button {
+        font: inherit;
+        font-size: 1rem;
+        max-width: 100%;
+        padding: 8px;
+      }
       .route-name-wrap {
         margin: 0.2vw 0 1.2vw;
         text-align: center;
@@ -1332,6 +1346,10 @@
 
     <div id="result">
       <span id="status" class="status-text">位置情報を取得中...</span>
+      <div id="route-controls" hidden>
+        <select id="route-lock-select" aria-label="固定する路線"></select>
+        <button id="route-lock-button" type="button" onclick="toggleRouteLock()">路線を固定</button>
+      </div>
       <div id="output"></div>
     </div>
 
@@ -1750,6 +1768,41 @@
       let latestKiloPost = "---";
       let currentRoute = "";     // いまいる場所の路線名（kp.csv の route 列）
 
+      const ROUTE_SWITCH_FIXES = 3;
+      let pendingRoute = '';
+      let pendingRouteFixes = 0;
+      let lockedRoute = '';
+      let hasDisplayedRoute = false;
+      let routeChoiceEdited = false;
+
+      function setupRouteControls() {
+        const select = document.getElementById('route-lock-select');
+        const routes = [...new Set(MASTER_DATA.map(point => point.route).filter(Boolean))];
+        routes.sort((a, b) => a.localeCompare(b, 'ja', { numeric: true }));
+        for (const route of routes) select.add(new Option(route, route));
+        select.addEventListener('change', () => { routeChoiceEdited = true; });
+        document.getElementById('route-controls').hidden = routes.length === 0;
+      }
+
+      function toggleRouteLock() {
+        const select = document.getElementById('route-lock-select');
+        lockedRoute = lockedRoute ? '' : select.value;
+        select.disabled = Boolean(lockedRoute);
+        document.getElementById('route-lock-button').textContent =
+          lockedRoute ? '路線固定を解除' : '路線を固定';
+        routeChoiceEdited = false;
+        resetPendingRoute();
+        lastDisplayedKP = null;
+        if (currentGpsLat !== null && currentGpsLng !== null) {
+          updateGpsResult(currentGpsLat, currentGpsLng, false);
+        }
+      }
+
+      function resetPendingRoute() {
+        pendingRoute = '';
+        pendingRouteFixes = 0;
+      }
+
       window.onload = async function() {
         // 距離標データと現場設定を読み込んでから GPS を開始
         document.getElementById('status').textContent = '距離標データを読み込み中...';
@@ -1759,6 +1812,7 @@
           if (_isMovedAway()) {
             _showMovedPage();
           } else {
+            setupRouteControls();
             getLocation();      // 名前を選んでいる間に位置情報の取得を始める
             _showUserGate();    // トップページに入る前に名前を選んでもらう
           }
@@ -1787,43 +1841,77 @@
         const lng = position.coords.longitude;
         currentGpsLat = lat;
         currentGpsLng = lng;
-        const res = calculateNearest(lat, lng);
-        if ((res.route || '') !== currentRoute) {
-          currentRoute = res.route || '';
-          lastDisplayedKP = null;   // 路線が変わったら画面を作り直す
+        updateGpsResult(lat, lng, true);
+      }
+
+      function updateGpsResult(lat, lng, isNewFix) {
+        const res = calculateNearest(lat, lng, isNewFix);
+        if (!hasDisplayedRoute || res.route !== currentRoute) {
+          currentRoute = res.route;
+          hasDisplayedRoute = true;
+          lastDisplayedKP = null;
         }
+        const select = document.getElementById('route-lock-select');
+        if (!lockedRoute && !routeChoiceEdited && currentRoute) select.value = currentRoute;
         showResult(res);
       }
 
       function error() {
+        resetPendingRoute();
+        lastDisplayedKP = null;
         document.getElementById("status").innerHTML =
           '<span style="color:red; font-weight:bold;">GPSエラー</span><br>位置情報を許可してください。';
       }
 
-      function calculateNearest(lat, lng) {
-        if (!MASTER_DATA || MASTER_DATA.length === 0) {
-          return { status: "データなし", distance: "---" };
-        }
-
-        let points = MASTER_DATA.map(p => ({
-          ...p,
-          dist: calculateDistance(lat, lng, p.lat, p.lng)
-        }));
-
-        points.sort((a, b) => a.dist - b.dist);
-        const nearest = points[0];
-        // 2点目は同じ路線から選ぶ（別路線の点と混ざると距離標の計算がずれるため）
-        let second = nearest;
-        for (let i = 1; i < points.length; i++) {
-          if (points[i].route === nearest.route) { second = points[i]; break; }
-        }
-        if (second === nearest && points.length > 1) second = points[1];
-
-        // 圏外の判定：距離標の間隔に合わせる
-        //   20mおきの区間は今までどおり50m、100mおきの区間は70mまで道路上とみなす（上限100m）
+      function routePointLimit(points) {
+        const [nearest, second = nearest] = points;
         const spacing = calculateDistance(nearest.lat, nearest.lng, second.lat, second.lng);
-        const limit = Math.min(100, Math.max(50, spacing * 0.7));
+        return Math.min(100, Math.max(50, spacing * 0.7));
+      }
 
+      function calculateNearest(lat, lng, isNewFix) {
+        if (!MASTER_DATA.length) return { status: "データなし", distance: "---", route: '' };
+
+        const byRoute = new Map();
+        let closestRoute = '';
+        let closestDistance = Infinity;
+        for (const point of MASTER_DATA) {
+          const route = point.route || '';
+          const dist = calculateDistance(lat, lng, point.lat, point.lng);
+          if (!byRoute.has(route)) byRoute.set(route, []);
+          const pair = byRoute.get(route);
+          if (!pair[0] || dist < pair[0].dist) {
+            pair[1] = pair[0];
+            pair[0] = { ...point, dist };
+          } else if (!pair[1] || dist < pair[1].dist) {
+            pair[1] = { ...point, dist };
+          }
+          if (dist < closestDistance) {
+            closestRoute = route;
+            closestDistance = dist;
+          }
+        }
+
+        let route = lockedRoute || (hasDisplayedRoute ? currentRoute : closestRoute);
+        if (!lockedRoute && isNewFix) {
+          if (closestRoute === route || closestDistance > routePointLimit(byRoute.get(closestRoute))) {
+            resetPendingRoute();
+          } else {
+            if (pendingRoute !== closestRoute) {
+              pendingRoute = closestRoute;
+              pendingRouteFixes = 0;
+            }
+            pendingRouteFixes++;
+            if (pendingRouteFixes >= ROUTE_SWITCH_FIXES) {
+              route = closestRoute;
+              resetPendingRoute();
+            }
+          }
+        }
+
+        const pair = byRoute.get(route);
+        const [nearest, second = nearest] = pair;
+        const limit = routePointLimit(pair);
         let resultKP = (nearest.dist > limit) ? "圏外です" : getInterpolatedKP(nearest, second, lat, lng);
 
         return {
@@ -1836,9 +1924,9 @@
       }
 
       const KP_BREAK_SECTIONS = [
-        { route: 'R9', base: '584k400', end: '584k500', length: 231.17 },
+        { route: '山口R9', base: '584k400', end: '584k500', length: 231.17 },
         // 図面829。+160から接合点までの座標間距離は約14.6m。
-        { route: 'R2', base: '471k300', end: '471k400', length: 175 }
+        { route: '山口R2', base: '471k300', end: '471k400', length: 175 }
       ];
 
       function _breakSectionForLabel(label, route) {
@@ -1936,6 +2024,12 @@
       function _latText() { return (currentGpsLat !== null) ? currentGpsLat.toFixed(6) : "---"; }
       function _lngText() { return (currentGpsLng !== null) ? currentGpsLng.toFixed(6) : "---"; }
 
+      function escapeRouteName(name) {
+        const element = document.createElement('span');
+        element.textContent = name;
+        return element.innerHTML;
+      }
+
       function showResult(res) {
         // ★同じKP値なら表示を更新しない
         if (res.status === lastDisplayedKP) return;
@@ -1990,7 +2084,7 @@
         document.getElementById("status").textContent = SETTINGS.areaName + "管内距離標";
         document.getElementById("output").innerHTML =
           // 圏外のときは近くに路線が無いので、路線名の代わりに「ーー」を出す
-          '<div class="route-name-wrap"><span class="route-name">' + (res.status === "圏外です" ? 'ーー' : _routeName()) + '</span></div>' +
+          '<div class="route-name-wrap"><span class="route-name">' + (res.status === "圏外です" && !lockedRoute ? 'ーー' : escapeRouteName(_routeName())) + '</span></div>' +
           '<span class="kilo-post">' + displayStatus + '</span>' +
           drawingHtml +
           patrolButtonHtml +
@@ -2001,8 +2095,9 @@
           shareButtonHtml +
           (siteUrl ? '<a href="' + siteUrl + '" target="_top" class="btn-back">🔗 ' + (SETTINGS.siteLabel || siteUrl) + ' 🔗</a>' : '') +
           '<div class="info-box">' +
-          '<span class="info-title">【いろいろ説明 v4.33-E4】</span>' +
+          '<span class="info-title">【いろいろ説明 v4.34-E4】</span>' +
           '・周囲の環境により5～10m以上の誤差が生じる場合があります。<br>' +
+          '・v4.34-E4：路線の自動切り替えと手動固定を追加しました。<br>' +
           '・v4.33-E4：道路点検で土原第1〜第4地下道を登録場所から選べるようにしました。<br>' +
           '・v4.32-E4：道路点検の異常項目を「路面損傷・瘤」「倒木・枯れ松」「路肩異常」に変更し、「堆積物」「水たまり」を追加。「点検記録」では対応時期の選択を省略しました。<br>' +
           '・v4.31-E4：道路点検の異常項目に「トラフ異常」「点検記録」を追加しました。<br>' +

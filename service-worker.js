@@ -1,4 +1,4 @@
-const CACHE_NAME = 'r191-kp-v58';
+const CACHE_NAME = 'r191-kp-v59';
 const ASSETS = [
   './',
   'manifest.json',
